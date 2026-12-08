@@ -43,6 +43,16 @@ RUN true \
     && useradd -m guest -s /bin/bash \
     && usermod -aG docker guest
 
+# The runner version is pinned so a rebuild is reproducible and Renovate can
+# bump it. Node 20 (node20, node20_alpine) is removed from the runner externals
+# and every JavaScript action runs on the bundled Node 24, which must be at
+# least the version below.
+# renovate: datasource=github-releases depName=actions/runner
+ARG RUNNER_VERSION=2.338.2
+ENV RUNNER_MIN_NODE24_VERSION=24.22.1
+ENV FORCE_JAVASCRIPT_ACTIONS_TO_NODE24=true
+COPY --chmod=755 actions-runner-check.sh /usr/local/bin/actions-runner-check
+
 # Do stuff as user "guest".
 USER guest
 RUN true \
@@ -54,8 +64,8 @@ RUN true \
       aarch64|arm64) arch=linux-arm64 ;; \
       *) echo >&2 "unsupported architecture: $arch"; exit 1 ;; \
     esac \
-    && runner_version=$(curl -fsSL --retry 3 --retry-all-errors "https://api.github.com/repos/actions/runner/releases/latest" | jq -r ".tag_name[1:]") \
-    && curl -fsSL --retry 3 --retry-all-errors --no-progress-meter https://github.com/actions/runner/releases/download/v$runner_version/actions-runner-$arch-$runner_version.tar.gz | tar xz \
+    && curl -fsSL --retry 3 --retry-all-errors --no-progress-meter https://github.com/actions/runner/releases/download/v$RUNNER_VERSION/actions-runner-$arch-$RUNNER_VERSION.tar.gz | tar xz \
+    && actions-runner-check ~guest/actions-runner \
     && date > .updated_at
 
 # Install OS dependencies needed by the action runner.

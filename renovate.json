@@ -1,0 +1,29 @@
+{
+    "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+    "extends": ["github>time-loop/renovate-config"],
+    "description": [
+        "Only bumps the actions/runner pin in the ci-runner image (CLK-1654094). A new runner release rebuilds ghcr.io/time-loop/ci-runner once merged to main; the build fails if its bundled Node 24 is below RUNNER_MIN_NODE24_VERSION."
+    ],
+    "labels": ["dependencies"],
+    "reviewers": ["team:Team-Eng-Engineering-Productivity"],
+    "enabledManagers": ["custom.regex"],
+    "customManagers": [
+        {
+            "customType": "regex",
+            "description": "actions/runner version baked into the ci-runner image.",
+            "managerFilePatterns": ["/^docker\\/ci-runner\\/Dockerfile$/"],
+            "matchStrings": [
+                "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\nARG RUNNER_VERSION=(?<currentValue>\\d+\\.\\d+\\.\\d+)"
+            ],
+            "extractVersionTemplate": "^v(?<version>.*)$"
+        }
+    ],
+    "packageRules": [
+        {
+            "description": "Disable every inherited custom.regex dependency except the runner pin.",
+            "matchManagers": ["custom.regex"],
+            "matchPackageNames": ["!actions/runner"],
+            "enabled": false
+        }
+    ]
+}

@@ -38,10 +38,17 @@ if [[ ! -f "$updated_at_file" || "$(find . -name "$updated_at_file" -mtime +21)"
       say "Using previously downloaded $path"
     fi
 
-    tar xzf "$path"
-    date > "$updated_at_file"
-
-    say "Updated runner to $runner_version from $path"
+    staging_dir=$(mktemp -d)
+    tar xzf "$path" -C "$staging_dir"
+    if actions-runner-check "$staging_dir"; then
+      cp -a "$staging_dir/." .
+      rm -rf externals/node20 externals/node20_alpine
+      date > "$updated_at_file"
+      say "Updated runner to $runner_version from $path"
+    else
+      say "Runner $runner_version failed actions-runner-check, keeping the current runner."
+    fi
+    rm -rf "$staging_dir"
   else
     say "Failed to get the latest runner version."
   fi
