@@ -174,3 +174,32 @@ class TestHandlerIdleRunners(TestCase):
         self.handler.handle([new_runner])
         self.handler.handle([])
         terminate.assert_called_once_with(instance_id=INSTANCE_ID)
+
+    def test_stops_retrying_when_the_other_host_terminated_it(
+        self,
+        aws_region: MagicMock,
+        describe: MagicMock,
+        remove: MagicMock,
+        terminate: MagicMock,
+    ):
+        remove.return_value = True
+        terminate.side_effect = aws_error("AccessDenied")
+        self.handle(aws_region, describe)
+        self.handler.terminated_instance_ids["1"] = True
+        self.handler.handle([])
+        terminate.assert_called_once_with(instance_id=INSTANCE_ID)
+
+    def test_gives_up_retrying_after_a_while(
+        self,
+        aws_region: MagicMock,
+        describe: MagicMock,
+        remove: MagicMock,
+        terminate: MagicMock,
+    ):
+        remove.return_value = True
+        terminate.side_effect = aws_error("AccessDenied")
+        with patch("handler_idle_runners.time.time", return_value=time.time()):
+            self.handle(aws_region, describe)
+        with patch("handler_idle_runners.time.time", return_value=time.time() + 3600):
+            self.handler.handle([])
+        terminate.assert_called_once_with(instance_id=INSTANCE_ID)

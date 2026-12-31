@@ -37,8 +37,8 @@ class HandlerIdleRunners(AsgHandler):
             name="terminated-instance-ids",
         )
         # Instances whose runner was removed from GitHub, but whose termination
-        # failed: nothing else would find them, so retry on every poll.
-        self.pending_terminations: dict[str, str] = {}
+        # failed: nothing else would find them, so retry for a while.
+        self.pending_terminations: dict[str, tuple[Runner, float]] = {}
 
     def handle(self, runners: list[Runner]) -> None:
         self.retry_pending_terminations(runners)
@@ -91,7 +91,7 @@ class HandlerIdleRunners(AsgHandler):
                     continue
                 instance_id = runner.instance_id()
                 if aws_region():
-                    self.pending_terminations[instance_id] = runner.name
+                    self.pending_terminations[instance_id] = (runner, time.time())
                 with logged_result(
                     swallow=True,
                     doing=f"terminating instance {instance_id} for old idle runner {runner.name} "
@@ -103,18 +103,24 @@ class HandlerIdleRunners(AsgHandler):
                     self.pending_terminations.pop(instance_id, None)
 
     def retry_pending_terminations(self, runners: list[Runner]) -> None:
-        for instance_id, runner_name in list(self.pending_terminations.items()):
+        for instance_id, (removed, since) in list(self.pending_terminations.items()):
             prefix = f"ci-storage-{instance_id.removeprefix('i-')}-"
-            if any(runner.name.startswith(prefix) for runner in runners):
-                # It registered a new runner, which is reaped the usual way.
+            # Terminated by the other host, given up on, or back with a new
+            # runner (which is then reaped the usual way).
+            if (
+                removed.id in self.terminated_instance_ids
+                or time.time() > since + REVISIT_TERMINATED_INSTANCE_SEC
+                or any(runner.name.startswith(prefix) for runner in runners)
+            ):
                 del self.pending_terminations[instance_id]
                 continue
             with logged_result(
                 swallow=True,
-                doing=f"retrying to terminate instance {instance_id} of removed runner {runner_name} "
+                doing=f"retrying to terminate instance {instance_id} of removed runner {removed.name} "
                 + f"in {self.asg_spec}",
             ):
                 aws_autoscaling_terminate_instance(instance_id=instance_id)
+                self.terminated_instance_ids[removed.id] = True
                 del self.pending_terminations[instance_id]
 
     def remove_runner(self, runner: Runner) -> bool:
