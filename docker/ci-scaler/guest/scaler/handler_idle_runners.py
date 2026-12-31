@@ -6,12 +6,13 @@ from api_aws import (
     aws_autoscaling_terminate_instance,
     aws_region,
 )
-from api_gh import gh_runner_ensure_absent
+from api_gh import gh_runner_ensure_absent, gh_runner_remove_if_idle
 from helpers import (
     AsgHandler,
     AsgSpec,
     Runner,
     RunnersRegistry,
+    log,
     logged_result,
 )
 from storage import StorageFactory
@@ -35,8 +36,12 @@ class HandlerIdleRunners(AsgHandler):
             ttl=REVISIT_TERMINATED_INSTANCE_SEC,
             name="terminated-instance-ids",
         )
+        # Instances whose runner was removed from GitHub, but whose termination
+        # failed: nothing else would find them, so retry for a while.
+        self.pending_terminations: dict[str, tuple[Runner, float]] = {}
 
     def handle(self, runners: list[Runner]) -> None:
+        self.retry_pending_terminations(runners)
         self.idle_runners.assign_if_not_exists(
             runner
             for runner in runners
@@ -80,11 +85,56 @@ class HandlerIdleRunners(AsgHandler):
                     )
                     self.terminated_instance_ids[runner.id] = True
             else:
+                # The runners list may be stale by now, so remove the runner from
+                # GitHub first: that fails if a job was assigned to it meanwhile.
+                if aws_region() and not self.remove_runner(runner):
+                    continue
+                instance_id = runner.instance_id()
+                if aws_region():
+                    self.pending_terminations[instance_id] = (runner, time.time())
                 with logged_result(
                     swallow=True,
-                    doing=f"terminating instance {runner.instance_id()} for old idle runner {runner.name} "
+                    doing=f"terminating instance {instance_id} for old idle runner {runner.name} "
                     + f"in {self.asg_spec}"
                     + (f" {DRY_RUN_MSG}" if not aws_region() else ""),
                 ):
-                    aws_autoscaling_terminate_instance(instance_id=runner.instance_id())
+                    aws_autoscaling_terminate_instance(instance_id=instance_id)
                     self.terminated_instance_ids[runner.id] = True
+                    self.pending_terminations.pop(instance_id, None)
+
+    def retry_pending_terminations(self, runners: list[Runner]) -> None:
+        for instance_id, (removed, since) in list(self.pending_terminations.items()):
+            prefix = f"ci-storage-{instance_id.removeprefix('i-')}-"
+            # Terminated by the other host, given up on, or back with a new
+            # runner (which is then reaped the usual way).
+            if (
+                removed.id in self.terminated_instance_ids
+                or time.time() > since + REVISIT_TERMINATED_INSTANCE_SEC
+                or any(runner.name.startswith(prefix) for runner in runners)
+            ):
+                del self.pending_terminations[instance_id]
+                continue
+            with logged_result(
+                swallow=True,
+                doing=f"retrying to terminate instance {instance_id} of removed runner {removed.name} "
+                + f"in {self.asg_spec}",
+            ):
+                aws_autoscaling_terminate_instance(instance_id=instance_id)
+                self.terminated_instance_ids[removed.id] = True
+                del self.pending_terminations[instance_id]
+
+    def remove_runner(self, runner: Runner) -> bool:
+        with logged_result(
+            swallow=True,
+            failure=f"removing old idle runner {runner.name} from GitHub failed, not terminating instance {runner.instance_id()}",
+        ):
+            if gh_runner_remove_if_idle(
+                repository=self.asg_spec.repository,
+                runner_id=runner.id,
+            ):
+                return True
+            log(
+                f"not terminating instance {runner.instance_id()}: old idle runner {runner.name} "
+                + f"in {self.asg_spec} picked up a job after the runners list was fetched"
+            )
+        return False

@@ -83,6 +83,21 @@ def gh_runner_ensure_absent(
     gh_api("-XDELETE", f"/repos/{repository}/actions/runners/{runner_id}")
 
 
+def gh_runner_remove_if_idle(
+    *,
+    repository: str,
+    runner_id: str,
+) -> bool:
+    # GitHub refuses (HTTP 422) to remove a runner that has been assigned a job.
+    try:
+        gh_runner_ensure_absent(repository=repository, runner_id=runner_id)
+        return True
+    except subprocess.CalledProcessError as e:
+        if "(HTTP 422)" in (e.stderr or ""):
+            return False
+        raise
+
+
 def gh_get_webhook_secret() -> str | None:
     # In Ubuntu, gh tool may be old, so it may not support "gh auth token". So
     # we try to use a well-known environment variable first.
