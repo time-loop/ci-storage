@@ -15,6 +15,10 @@ def gh_error(stderr: str) -> CalledProcessError:
     return CalledProcessError(1, ["gh", "api"], "", stderr)
 
 
+def aws_error(stderr: str) -> CalledProcessError:
+    return CalledProcessError(1, ["aws", "autoscaling"], "", stderr)
+
+
 class TestGhRunnerRemoveIfIdle(TestCase):
     @patch("api_gh.gh_api")
     def test_removed(self, gh_api: MagicMock):
@@ -129,4 +133,44 @@ class TestHandlerIdleRunners(TestCase):
     ):
         self.handle(aws_region, describe, region=None)
         remove.assert_not_called()
+        terminate.assert_called_once_with(instance_id=INSTANCE_ID)
+
+    def test_retries_termination_after_failure(
+        self,
+        aws_region: MagicMock,
+        describe: MagicMock,
+        remove: MagicMock,
+        terminate: MagicMock,
+    ):
+        remove.return_value = True
+        terminate.side_effect = [aws_error("Rate exceeded"), True]
+        self.handle(aws_region, describe)
+        self.assertNotIn("1", self.handler.terminated_instance_ids)
+        # The removed runner is no longer in GitHub's list on the next poll.
+        self.handler.handle([])
+        self.assertEqual(terminate.call_count, 2)
+        terminate.assert_called_with(instance_id=INSTANCE_ID)
+        self.handler.handle([])
+        self.assertEqual(terminate.call_count, 2)
+
+    def test_stops_retrying_when_instance_registers_a_new_runner(
+        self,
+        aws_region: MagicMock,
+        describe: MagicMock,
+        remove: MagicMock,
+        terminate: MagicMock,
+    ):
+        remove.return_value = True
+        terminate.side_effect = aws_error("Rate exceeded")
+        self.handle(aws_region, describe)
+        new_runner = Runner(
+            id="3",
+            name="ci-storage-0123456789abcdef0-1230-1310",
+            status="online",
+            busy=True,
+            labels=["ci-storage"],
+            loaded_at=int(time.time()),
+        )
+        self.handler.handle([new_runner])
+        self.handler.handle([])
         terminate.assert_called_once_with(instance_id=INSTANCE_ID)
