@@ -30,6 +30,12 @@ if [[ ! -f "$updated_at_file" || "$(find . -name "$updated_at_file" -mtime +21)"
     say "Content of $CACHE_DIR:"
     ls -la "$CACHE_DIR"
 
+    # An image baked mid-download can carry an empty or truncated archive.
+    if [[ -r "$path" ]] && ! gzip -t "$path" 2>/dev/null; then
+      say "Removing $path: it is not a valid archive."
+      rm -f "$path"
+    fi
+
     if [[ ! -r "$path" ]]; then
       say "Downloading $url to $CACHE_DIR..."
       curl -fsSL --retry 3 --retry-all-errors --no-progress-meter "$url" > "$path.tmp"
@@ -39,14 +45,13 @@ if [[ ! -f "$updated_at_file" || "$(find . -name "$updated_at_file" -mtime +21)"
     fi
 
     staging_dir=$(mktemp -d)
-    tar xzf "$path" -C "$staging_dir"
-    if actions-runner-check "$staging_dir"; then
+    if tar xzf "$path" -C "$staging_dir" && actions-runner-check "$staging_dir"; then
       cp -a "$staging_dir/." .
       rm -rf externals/node20 externals/node20_alpine
       date > "$updated_at_file"
       say "Updated runner to $runner_version from $path"
     else
-      say "Runner $runner_version failed actions-runner-check, keeping the current runner."
+      say "Runner $runner_version failed to unpack or failed actions-runner-check, keeping the current runner."
     fi
     rm -rf "$staging_dir"
   else
